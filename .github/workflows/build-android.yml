@@ -1,0 +1,128 @@
+name: Build Android APK & AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Build channel (dev or prod)
+        type: choice
+        options: [prod, dev]
+        default: prod
+      target:
+        description: Build target (apk, aab, or both)
+        type: choice
+        options: [apk, aab, both]
+        default: apk
+
+jobs:
+  build-android:
+    name: Build Android (${{ inputs.channel }} - ${{ inputs.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+          channel: stable
+          cache: true
+
+      - name: Install build tools & download Android core
+        run: |
+          make android-install-deps
+          echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+          make android-prepare
+
+      - name: Configure signing key (if secrets provided)
+        env:
+          SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "$SIGNING_KEY" | base64 --decode > android/key.jks
+            printf '%s=%s\n' \
+              storeFile "$PWD/android/key.jks" \
+              storePassword "$STORE_PASSWORD" \
+              keyPassword "$KEY_PASSWORD" \
+              keyAlias "$KEY_ALIAS" > android/key.properties
+            echo "Release signing configured."
+          else
+            echo "No signing secrets found; building with default signing."
+          fi
+
+      - name: Resolve Maven Central through Google's mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/gradle/maven-central-mirror.init.gradle ~/.gradle/init.d/
+
+      - name: Build Android APK
+        if: inputs.target == 'apk' || inputs.target == 'both'
+        run: |
+          set -o pipefail
+          for wait in 90 180 0; do
+            if make android-apk-release 2>&1 | tee build-apk.log; then exit 0; fi
+            if [[ $wait == 0 ]] || ! grep -qE 'status code 429|Could not (GET|resolve)|while downloading artifacts' build-apk.log; then
+              exit 1
+            fi
+            echo "::warning::a download failed; building again in ${wait}s"
+            sleep "$wait"
+          done
+
+      - name: Build Android AAB
+        if: inputs.target == 'aab' || inputs.target == 'both'
+        run: |
+          set -o pipefail
+          for wait in 90 180 0; do
+            if make android-aab-release 2>&1 | tee build-aab.log; then exit 0; fi
+            if [[ $wait == 0 ]] || ! grep -qE 'status code 429|Could not (GET|resolve)|while downloading artifacts' build-aab.log; then
+              exit 1
+            fi
+            echo "::warning::a download failed; building again in ${wait}s"
+            sleep "$wait"
+          done
+
+      - name: Collect build outputs
+        run: |
+          mkdir -p out
+          if [ -d "build/app/outputs/flutter-apk" ]; then
+            cp build/app/outputs/flutter-apk/*arm64-v8a*.apk out/Hiddify-Android-arm64.apk 2>/dev/null || true
+            cp build/app/outputs/flutter-apk/*armeabi-v7a*.apk out/Hiddify-Android-arm7.apk 2>/dev/null || true
+            cp build/app/outputs/flutter-apk/*x86_64*.apk out/Hiddify-Android-x86_64.apk 2>/dev/null || true
+            cp build/app/outputs/flutter-apk/app-release.apk out/Hiddify-Android-universal.apk 2>/dev/null || true
+          fi
+          if [ -f "build/app/outputs/bundle/release/app-release.aab" ]; then
+            cp build/app/outputs/bundle/release/app-release.aab out/Hiddify-Android-market.aab
+          fi
+          ls -lh out/
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hiddify-android-${{ inputs.channel }}-${{ inputs.target }}
+          path: out/*
+          retention-days: 7
+          if-no-files-found: error

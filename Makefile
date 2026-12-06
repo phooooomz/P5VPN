@@ -280,14 +280,10 @@ gen_translations: #generating missing translations using google translate
 android-release: android-apk-release android-aab-release
 
 android-apk-release:
-	fastforge package \
-	  --platform android \
-	  --targets apk \
-	  --skip-clean \
-	  --build-target=$(TARGET) \
-	  --build-target-platform=android-arm,android-arm64,android-x64 \
-	  --build-dart-define=sentry_dsn=$(SENTRY_DSN) --build-dart-define=commit=$(APP_COMMIT)
-	ls -R build/app/outputs
+	flutter build apk --release \
+	  --target=$(TARGET) \
+	  --dart-define=sentry_dsn=$(SENTRY_DSN) --dart-define=commit=$(APP_COMMIT)
+	ls -R build/app/outputs/flutter-apk
 
 android-aab-release:
 	fastforge package \

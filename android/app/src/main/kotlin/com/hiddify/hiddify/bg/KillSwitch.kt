@@ -39,7 +39,7 @@ object KillSwitch {
      */
     fun block(service: VpnService, allowLan: Boolean): android.os.ParcelFileDescriptor? {
         val builder = service.Builder()
-            .setSession("hiddify kill switch")
+            .setSession("P5VPN kill switch")
             .setMtu(1500)
             .addAddress("172.19.0.1", 30)
             .addAddress("fdfe:dcba:9876::1", 126)

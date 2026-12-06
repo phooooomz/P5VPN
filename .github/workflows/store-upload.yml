@@ -21,14 +21,6 @@ on:
         description: Google Play (the Android bundle)
         type: boolean
         default: true
-      testflight-macos:
-        description: TestFlight, the Mac App Store pkg
-        type: boolean
-        default: true
-      testflight-ios:
-        description: TestFlight, the iOS IPA
-        type: boolean
-        default: false
       rebuild-play-bundle:
         description: Build the Play bundle again (Play has seen its version code already)
         type: boolean
@@ -123,14 +115,3 @@ jobs:
       # the rebuilt bundle is in this run
       run-id: ${{ inputs.rebuild-play-bundle && github.run_id || inputs.run-id }}
 
-  testflight:
-    if: inputs.testflight-ios || inputs.testflight-macos
-    uses: ./.github/workflows/testflight.yml
-    secrets: inherit
-    permissions:
-      actions: read
-      contents: write
-    with:
-      run-id: ${{ inputs.run-id }}
-      ios: ${{ inputs.testflight-ios }}
-      macos: ${{ inputs.testflight-macos }}

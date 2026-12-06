@@ -2,25 +2,21 @@
 # Called by ci.yml (manual run, publishes the `draft` release) and release.yml (version tag).
 #
 #             ┌─ test ─────────────────────────┐
-#             ├─ android  (build-android.yml)  │
-#   codegen ──┼─ linux    (build-linux.yml)    ├─► release ──► draft ──► virustotal-draft
-#             ├─ windows  (build-windows.yml)  │      ├─► google-play
-#             ├─ macos    (build-macos.yml)    │      └─► virustotal-release
-#             └─ ios      (build-ios.yml) ─────┴─► testflight (testflight.yml), prune-caches
-#                 (every publishing job waits for the tests and all five builds)
+#   codegen ──┤                                ├─► release ──► draft ──► virustotal-draft
+#             └─ android  (build-android.yml)  ┘      └─► google-play, prune-caches
+#                 (every publishing job waits for the tests and the Android build)
 #
 # - `codegen` runs build_runner and slang once; the tests and every build take its output (the
 #   `generated-code` artifact) instead of generating the code again.
 # - The builds run next to the tests. Nothing is published before the tests and every build
 #   are done, and nothing at all unless the tests pass.
-# - `release` (version tags only) publishes the GitHub release of the tag. It needs the iOS
-#   build; a failed build of another platform is left out of the release (those jobs have
-#   `continue-on-error`).
+# - `release` (version tags only) publishes the GitHub release of the tag. It needs the Android
+#   build.
 # - `draft` always follows: it moves the `draft` tag and release to this commit, with
 #   whatever was built.
 #
-# Shared steps are in .github/actions: setup-flutter (Flutter SDK and version, make
-# install-deps and prepare), apple-signing, publish-release, next-build-number and set-build-number.
+# Shared steps are in .github/actions: setup-flutter, publish-release, next-build-number and set-build-number.
+# P5VPN is Android-only: the desktop and iOS builds were removed.
 name: Build
 
 on:
@@ -40,8 +36,8 @@ on:
         default: dev
       platforms:
         description: >-
-          all, ipa-apk to build only the iOS IPA and the Android APKs, apk for the APKs alone or
-          aab for the Google Play bundle alone (to fix those quickly). These publish nothing: no release, draft, store upload or cache pruning.
+          all for the APKs and the Google Play bundle, apk for the APKs alone or aab for the
+          Google Play bundle alone (to fix those quickly). These publish nothing: no release, draft, store upload or cache pruning.
         type: string
         default: all
 
@@ -64,9 +60,6 @@ jobs:
         id: build-number
         if: inputs.upload-artifact
         uses: ./.github/actions/next-build-number
-
-      - name: Validate the iOS release configuration
-        run: python3 .github/scripts/validate_ios_release_config.py
 
       - uses: ./.github/actions/setup-flutter
         with:
@@ -121,61 +114,13 @@ jobs:
     secrets: inherit
     permissions:
       contents: read
-    with:
+    with: &build-inputs
       release: ${{ inputs.upload-artifact }}
       channel: ${{ inputs.channel }}
       upload-symbols: ${{ inputs.tag-name != 'draft' }}
       build-number: ${{ needs.codegen.outputs.build-number }}
       targets: >-
         ${{ inputs.platforms == 'all' && '["apk", "aab"]' || inputs.platforms == 'aab' && '["aab"]' || '["apk"]' }}
-
-  linux:
-    if: inputs.platforms == 'all'
-    needs: codegen
-    uses: ./.github/workflows/build-linux.yml
-    secrets: inherit
-    permissions:
-      contents: read
-    # The same inputs for every platform (`*build-inputs` below; android has them too, and its
-    # targets).
-    with: &build-inputs
-      release: ${{ inputs.upload-artifact }}
-      channel: ${{ inputs.channel }}
-      # Debug symbols of the versions users get, not of drafts.
-      upload-symbols: ${{ inputs.tag-name != 'draft' }}
-      build-number: ${{ needs.codegen.outputs.build-number }}
-
-  windows:
-    if: inputs.platforms == 'all'
-    needs: codegen
-    uses: ./.github/workflows/build-windows.yml
-    secrets: inherit
-    permissions:
-      contents: read
-      # Azure Artifact Signing (OIDC) and the build provenance attestation
-      id-token: write
-      attestations: write
-      # SignPath reads the uploaded artifacts.
-      actions: read
-    with: *build-inputs
-
-  macos:
-    if: inputs.platforms == 'all'
-    needs: codegen
-    uses: ./.github/workflows/build-macos.yml
-    secrets: inherit
-    permissions:
-      contents: read
-    with: *build-inputs
-
-  ios:
-    if: inputs.platforms == 'all' || inputs.platforms == 'ipa-apk'
-    needs: codegen
-    uses: ./.github/workflows/build-ios.yml
-    secrets: inherit
-    permissions:
-      contents: read
-    with: *build-inputs
 
   # ---- Publishing ----
 
@@ -185,38 +130,29 @@ jobs:
   # answered 403 "Resource not accessible by integration" on the v5.2.0 run.
   release:
     if: inputs.upload-artifact && inputs.tag-name != 'draft' && inputs.platforms == 'all'
-    needs: [codegen, test, android, linux, windows, macos, ios]
+    needs: [codegen, test, android]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
-      # The MSIX ships CI-signed; windows-store-sync.yml replaces it with the Store-signed
-      # copy once the version uploaded in Partner Center is live.
       - uses: ./.github/actions/publish-release
         with:
           tag: ${{ inputs.tag-name }}
 
   # The moving `draft` release: this commit and its builds. It runs after `release` so that the
-  # two never create releases and upload assets with the same token at the same time. A failed
-  # platform build does not block it: the draft gets whatever the other platforms built, and
-  # with no build at all the previous draft stays.
+  # two never create releases and upload assets with the same token at the same time.
   draft:
     if: >-
       !cancelled() && inputs.upload-artifact && inputs.platforms == 'all' && needs.test.result == 'success' &&
       (needs.release.result == 'success' || needs.release.result == 'skipped')
-    needs: [test, android, linux, windows, macos, ios, release]
+    needs: [test, android, release]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v6
-
-      - name: Warn about failed builds
-        if: contains(needs.*.result, 'failure')
-        run: |
-          echo "::warning::Some platform builds failed; the draft release only has the platforms that built."
 
       - uses: ./.github/actions/publish-release
         with:
@@ -241,17 +177,6 @@ jobs:
       tag-name: ${{ inputs.tag-name }}
       channel: ${{ inputs.channel }}
 
-  # Like the releases, it waits for every build, also those it does not upload.
-  testflight:
-    if: inputs.upload-artifact && inputs.platforms == 'all'
-    needs: [codegen, test, android, linux, windows, macos, ios]
-    uses: ./.github/workflows/testflight.yml
-    secrets: inherit
-    permissions:
-      actions: read
-      # The ios-build/<version>/<build> tags
-      contents: write
-
   # ---- Caches ----
 
   # The jobs above cache the Flutter SDK and the pub packages (setup-flutter). Each job has
@@ -260,7 +185,7 @@ jobs:
   # a failed or skipped job: its caches were not touched either.
   prune-caches:
     if: inputs.platforms == 'all'
-    needs: [codegen, test, android, linux, windows, macos, ios]
+    needs: [codegen, test, android]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

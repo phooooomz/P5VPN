@@ -77,14 +77,12 @@ runs:
           git push origin ":refs/tags/$TAG"
         fi
 
-    - name: Write install.sh and the release notes
+    - name: Write the release notes
       shell: bash
       env:
         TAG: ${{ inputs.tag }}
       run: |
         set -euo pipefail
-        # The macOS and Linux installer of this release, with the SHA-256 of each file it installs
-        bash .github/scripts/make_installer.sh out "$TAG"
         cp .github/release_message.md "$RUNNER_TEMP/release.md"
         python3 .github/scripts/prepare_release_notes.py "$RUNNER_TEMP/release.md" out "$TAG"
 
